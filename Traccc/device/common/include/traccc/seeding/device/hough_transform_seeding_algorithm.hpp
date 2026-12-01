@@ -25,7 +25,11 @@
 #include "traccc/utils/messaging.hpp"
 
 // VecMem include(s).
+#include <vecmem/containers/data/vector_buffer.hpp>
 #include <vecmem/containers/data/vector_view.hpp>
+
+// System include(s).
+#include <optional>
 
 namespace traccc::device {
 
@@ -85,7 +89,7 @@ class hough_transform_seeding_algorithm
     vecmem::data::vector_view<scalar>& spacepoint_bfield_z;
   };
 
-  struct fill_hough_planes_kernel_payload {
+  struct hough_plane_inputs {
     const hough_seeding_config& config;
     /// The number of spacepoints in the event
     const edm::spacepoint_collection::const_view::size_type n_spacepoints;
@@ -105,6 +109,9 @@ class hough_transform_seeding_algorithm
     const vecmem::data::vector_view<const scalar>& edges_x;
     // The edges Y
     const vecmem::data::vector_view<const scalar>& edges_y;
+  };
+
+  struct fill_hough_planes_kernel_payload : hough_plane_inputs {
     /// The output hough planes
     vecmem::data::vector_view<unsigned long long>& bins;
   };
@@ -192,6 +199,7 @@ class hough_transform_seeding_algorithm
     vecmem::data::vector_view<unsigned int>& count_vector;
     // Optional scratch for collecting hit IDs during the count pass.
     vecmem::data::vector_view<global_index_t> scratch{};
+    vecmem::data::vector_view<const global_index_t> wedge_hit_lists{};
   };
 
   struct find_contributing_hits_payload {
@@ -220,6 +228,7 @@ class hough_transform_seeding_algorithm
     // The hits
     vecmem::data::jagged_vector_view<global_index_t>& hits;
     vecmem::data::vector_view<global_index_t> scratch{};
+    vecmem::data::vector_view<const global_index_t> wedge_hit_lists{};
   };
 
   struct compute_cottheta_matrix_payload {
@@ -285,6 +294,19 @@ class hough_transform_seeding_algorithm
       const define_plane_edges_kernel_payload& payload) const = 0;
   virtual void precompute_spacepoint_variables_kernel(
       const precompute_spacepoint_variables_payload& payload) const = 0;
+  virtual std::optional<vecmem::data::vector_buffer<global_index_t>>
+  build_wedge_hit_lists(
+      vecmem::data::vector_view<const unsigned long long>) const {
+    return std::nullopt;
+  }
+  // An engaged result owns the temporary ranges used by the enqueued kernels.
+  virtual std::optional<vecmem::data::vector_buffer<unsigned int>>
+  fill_hough_plane_entries_kernel(
+      const hough_plane_inputs&,
+      vecmem::data::vector_view<const global_index_t>,
+      vecmem::data::vector_view<unsigned short>) const {
+    return std::nullopt;
+  }
   virtual void fill_hough_plane_kernel(
       const fill_hough_planes_kernel_payload& payload) const = 0;
   virtual void count_bits_kernel(
@@ -295,8 +317,7 @@ class hough_transform_seeding_algorithm
   virtual void take_picture_kernel(
       const take_picture_payload& payload) const = 0;
   virtual void evaluate_nn_kernel(const evaluate_nn_payload& payload) const = 0;
-  virtual unsigned int contributing_hits_scratch_size(unsigned int,
-                                                      unsigned int) const {
+  virtual unsigned int contributing_hits_scratch_size(unsigned int) const {
     return 0u;
   }
   virtual void count_contributing_hits_kernel(

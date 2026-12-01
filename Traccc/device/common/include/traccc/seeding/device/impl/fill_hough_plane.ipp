@@ -10,9 +10,34 @@
 
 #include "detray/geometry/tracking_surface.hpp"
 #include "traccc/device/global_index.hpp"
+#include "traccc/seeding/device/impl/hough_seeding_utilities.ipp"
 #include "vecmem/memory/device_atomic_ref.hpp"
 
 namespace traccc::device {
+
+struct hough_phi_bin_range {
+  unsigned int first;
+  unsigned int last;
+};
+
+TRACCC_HOST_DEVICE inline hough_phi_bin_range hough_phi_bins(
+    scalar left_ht, scalar right_ht, scalar min_phi, scalar max_phi,
+    unsigned int n_rows) {
+  if (left_ht > right_ht) {
+    std::swap(left_ht, right_ht);
+  }
+  if (left_ht < min_phi || right_ht > max_phi) {
+    return {0u, 0u};
+  }
+
+  const unsigned int first = quant(min_phi, max_phi, n_rows, left_ht);
+  unsigned int last = quant(min_phi, max_phi, n_rows, right_ht) + 1;
+  if (last > n_rows) {
+    last = n_rows;
+  }
+  assert(last >= first);
+  return {first, last};
+}
 
 template <typename T>
 TRACCC_HOST_DEVICE inline void fill_hough_plane(
@@ -50,6 +75,8 @@ TRACCC_HOST_DEVICE inline void fill_hough_plane(
 
   const vecmem::device_vector<const scalar> edges_x(edges_x_view);
   const vecmem::device_vector<const scalar> edges_y(edges_y_view);
+  const scalar min_phi = edges_y[0];
+  const scalar max_phi = edges_y[n_rows];
 
   unsigned long long slice = spacepoint_wedge_association[globalIndex];
   const unsigned long long layer_bit = spacepoint_detector_id[globalIndex];
@@ -66,33 +93,12 @@ TRACCC_HOST_DEVICE inline void fill_hough_plane(
     const scalar right_ht = transform(
         edges_x[x_idx + 1], spacepoint_r[globalIndex],
         spacepoint_phi[globalIndex], spacepoint_bfield_z[globalIndex]);
-    scalar lo_ht = left_ht;
-    scalar hi_ht = right_ht;
+    const auto [first, last] =
+        hough_phi_bins(left_ht, right_ht, min_phi, max_phi, n_rows);
     left_ht = right_ht;
-    if (lo_ht > hi_ht) {
-      std::swap(lo_ht, hi_ht);
-    }
-
-    // out of bounds
-    if (lo_ht < edges_y[0] || hi_ht > edges_y[n_rows]) {
-      continue;
-    }
-
-    unsigned int phi_bin_min =
-        quant(edges_y[0], edges_y[n_rows], n_rows, lo_ht);
-    unsigned int phi_bin_max =
-        quant(edges_y[0], edges_y[n_rows], n_rows, hi_ht) + 1;
-
-    // Clamp bins
-    if (phi_bin_max > n_rows) {
-      phi_bin_max = n_rows;
-    }
-    const unsigned int first = phi_bin_min;
-    const unsigned int last = phi_bin_max;
     if (last == first) {
       continue;
     }
-    assert(last > first);
     const unsigned int diff_phi = last - first;
 
     // loop on wedges

@@ -49,6 +49,15 @@ class hough_transform_seeding_algorithm
       const define_plane_edges_kernel_payload& payload) const;
   void precompute_spacepoint_variables_kernel(
       const precompute_spacepoint_variables_payload& payload) const;
+  std::optional<vecmem::data::vector_buffer<device::global_index_t>>
+  build_wedge_hit_lists(
+      vecmem::data::vector_view<const unsigned long long> wedge_masks) const
+      override;
+  std::optional<vecmem::data::vector_buffer<unsigned int>>
+  fill_hough_plane_entries_kernel(
+      const hough_plane_inputs& payload,
+      vecmem::data::vector_view<const device::global_index_t> wedge_hit_lists,
+      vecmem::data::vector_view<unsigned short> entries) const override;
   void fill_hough_plane_kernel(
       const fill_hough_planes_kernel_payload& payload) const;
   void count_bits_kernel(const count_bits_kernel_payload& payload) const;
@@ -57,7 +66,7 @@ class hough_transform_seeding_algorithm
   void take_picture_kernel(const take_picture_payload& payload) const;
   void evaluate_nn_kernel(const evaluate_nn_payload& payload) const;
   unsigned int contributing_hits_scratch_size(
-      unsigned int n_spacepoints, unsigned int n_peaks) const override;
+      unsigned int n_peaks) const override;
   void count_contributing_hits_kernel(
       const count_contributing_hits_payload& payload) const;
   void find_contributing_hits_kernel(

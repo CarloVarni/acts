@@ -110,27 +110,31 @@ auto hough_transform_seeding_algorithm::operator()(
   // ---------------------------------------------------
   // Fill the planes with space points
   // ---------------------------------------------------
-  vecmem::data::vector_buffer<unsigned long long> houghplane_bins(
-      n_slices * n_cols * n_rows, mr().main);
-  copy().setup(vecmem::ignore_event, houghplane_bins);
-  copy().memset(vecmem::ignore_event, houghplane_bins, 0);
+  auto wedge_hit_lists = build_wedge_hit_lists(spacepoint_wedge_association);
+  vecmem::data::vector_view<const global_index_t> wedge_hit_lists_view{};
+  if (wedge_hit_lists) {
+    wedge_hit_lists_view = *wedge_hit_lists;
+  }
 
-  fill_hough_plane_kernel({m_config, n_spacepoints,
-                           spacepoint_wedge_association, spacepoint_detector_id,
-                           spacepoint_r, spacepoint_phi, spacepoint_bfield_z,
-                           edges_x, edges_y, houghplane_bins});
-
-  // ---------------------------------------------------
-  // COUNT BITS
-  // ---------------------------------------------------
-
+  const hough_plane_inputs plane_inputs{
+      m_config, n_spacepoints, spacepoint_wedge_association,
+      spacepoint_detector_id, spacepoint_r, spacepoint_phi,
+      spacepoint_bfield_z, edges_x, edges_y};
+  const auto plane_size = n_slices * n_cols * n_rows;
   vecmem::data::vector_buffer<unsigned short> houghplane_entries(
-      n_slices * n_cols * n_rows, mr().main);
+      plane_size, mr().main);
   copy().setup(vecmem::ignore_event, houghplane_entries);
-  copy().memset(vecmem::ignore_event, houghplane_entries, 0);
-
-  count_bits_kernel(
-      {n_slices * n_cols * n_rows, houghplane_bins, houghplane_entries});
+  auto hough_ranges = fill_hough_plane_entries_kernel(
+      plane_inputs, wedge_hit_lists_view, houghplane_entries);
+  std::optional<vecmem::data::vector_buffer<unsigned long long>> houghplane_bins;
+  if (!hough_ranges) {
+    auto& bins = houghplane_bins.emplace(plane_size, mr().main);
+    copy().setup(vecmem::ignore_event, bins);
+    copy().memset(vecmem::ignore_event, bins, 0);
+    copy().memset(vecmem::ignore_event, houghplane_entries, 0);
+    fill_hough_plane_kernel({plane_inputs, bins});
+    count_bits_kernel({plane_size, bins, houghplane_entries});
+  }
 
   // ---------------------------------------------------
   // Count and then find the maxima
@@ -145,6 +149,8 @@ auto hough_transform_seeding_algorithm::operator()(
       ((mr().host != nullptr) ? vecmem::vector<unsigned int>(mr().host)
                               : vecmem::vector<unsigned int>());
   copy()(maxima_sizes, maxima_sizes_host)->wait();
+  hough_ranges.reset();
+  houghplane_bins.reset();
 
   unsigned int total_maxima = 0u;
   for (unsigned int i(0); i < maxima_sizes_host.size(); ++i)
@@ -186,7 +192,7 @@ auto hough_transform_seeding_algorithm::operator()(
   // Count and find the contributing hits
   // ---------------------------------------------------
   const unsigned int scratch_size =
-      contributing_hits_scratch_size(n_spacepoints, total_maxima);
+      wedge_hit_lists ? contributing_hits_scratch_size(total_maxima) : 0u;
   const bool cache_hits = scratch_size != 0u;
   std::optional<vecmem::data::vector_buffer<global_index_t>> hit_scratch;
   vecmem::data::vector_view<global_index_t> hit_scratch_view{};
@@ -203,7 +209,8 @@ auto hough_transform_seeding_algorithm::operator()(
   count_contributing_hits_kernel(
       {m_config, total_maxima, bfield, edges_x, edges_y, spacepoint_r,
        spacepoint_phi, spacepoint_bfield_z, spacepoint_wedge_association,
-       maxima_global_index, nn_outcome, hits_sizes, hit_scratch_view});
+       maxima_global_index, nn_outcome, hits_sizes, hit_scratch_view,
+       wedge_hit_lists_view});
 
   vecmem::vector<unsigned int> hits_sizes_host =
       ((mr().host != nullptr) ? vecmem::vector<unsigned int>(mr().host)
@@ -219,7 +226,8 @@ auto hough_transform_seeding_algorithm::operator()(
   find_contributing_hits_kernel(
       {m_config, total_maxima, bfield, edges_x, edges_y, spacepoint_r,
        spacepoint_phi, spacepoint_bfield_z, spacepoint_wedge_association,
-       maxima_global_index, nn_outcome, hits, hit_scratch_view});
+       maxima_global_index, nn_outcome, hits, hit_scratch_view,
+       wedge_hit_lists_view});
 
   // Compute cot-theta
   std::vector<unsigned int> matrices_sizes(hits_sizes_host.size());
